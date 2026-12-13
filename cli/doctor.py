@@ -217,6 +217,69 @@ def _model_check(settings: PromptManagerSettings) -> Check:
     )
 
 
+def _live_model_check(settings: PromptManagerSettings) -> Check:
+    """Send one bounded synthetic completion request without persisting its response."""
+    if _model_check(settings).code == "LLM_NOT_CONFIGURED":
+        return Check(
+            "model_execution",
+            "WARN",
+            "LLM_NOT_CONFIGURED",
+            "Model execution configuration incomplete; no probe was run",
+            "Configure a model and credentials before retrying",
+        )
+    from core.litellm_adapter import get_completion
+
+    model = settings.litellm_inference_model or settings.litellm_model
+    request: dict[str, object] = {
+        "model": model,
+        "messages": [{"role": "user", "content": "Reply with OK."}],
+        "max_tokens": 8,
+        "temperature": 0,
+        "timeout": 15,
+        "num_retries": 0,
+        "api_key": settings.litellm_api_key,
+    }
+    if settings.litellm_api_base:
+        request["api_base"] = settings.litellm_api_base
+    if settings.litellm_api_version:
+        request["api_version"] = settings.litellm_api_version
+    try:
+        completion, _ = get_completion()
+        response = completion(**request)
+        choices = (
+            response.get("choices")
+            if isinstance(response, dict)
+            else getattr(response, "choices", None)
+        )
+        if not isinstance(choices, (list, tuple)) or not choices:
+            raise ValueError("Completion response has no choices")
+        first = choices[0]
+        message = (
+            first.get("message") if isinstance(first, dict) else getattr(first, "message", None)
+        )
+        content = (
+            message.get("content")
+            if isinstance(message, dict)
+            else getattr(message, "content", None)
+        )
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("Completion response has no text")
+    except Exception:  # provider exceptions can include credentials and raw response text
+        return Check(
+            "model_execution",
+            "FAIL",
+            "LLM_PROBE_FAILED",
+            "Model execution probe failed; provider details were omitted",
+            "Check provider configuration and availability before retrying",
+        )
+    return Check(
+        "model_execution",
+        "OK",
+        "LLM_EXECUTION_REACHABLE",
+        "Model completed a synthetic request successfully; response was discarded",
+    )
+
+
 def _diagnose() -> tuple[dict[str, object], list[Check]]:
     explicit, exists = _config_source()
     try:
@@ -446,7 +509,7 @@ def _live_embedding_check(settings: PromptManagerSettings) -> tuple[Check, int |
 
 
 def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dict[str, object]:
-    """Diagnose only the requested capability; never open the catalog here."""
+    """Diagnose one selected capability; live checks use synthetic provider requests."""
     explicit, exists = _config_source()
     settings_logger = logging.getLogger("prompt_manager.settings")
     previous_level = settings_logger.level
@@ -479,21 +542,56 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
         if live and command == "embeddings" and settings is not None
         else (None, None)
     )
-    selected = (
-        config
-        if command == "config"
-        else (
-            live_check or _embedding_check(settings)
-            if settings is not None
-            else Check("search_embeddings", "SKIP", "CONFIG_REQUIRED", "Embedding settings unknown")
-        )
+    model_check = (
+        _live_model_check(settings)
+        if live and command == "model" and settings is not None
+        else _model_check(settings)
+        if command == "model" and settings is not None
+        else None
     )
-    required_failed = config.status == "FAIL" or selected.status == "FAIL"
+    vector_report = _diagnose_index() if command == "embeddings" else None
+    vector_check: Check | None = None
+    if vector_report is not None:
+        index_status = vector_report.get("status", "FAIL")
+        if index_status not in {"OK", "WARN", "FAIL", "SKIP"}:
+            index_status = "FAIL"
+        index_code = str(vector_report.get("code", "INDEX_CHECK_FAILED"))
+        vector_check = Check(
+            "vector_index",
+            cast("Status", index_status),
+            index_code,
+            (
+                "Vector-index metadata is inconsistent with the catalog"
+                if index_code == "INDEX_METADATA_MISMATCH"
+                else "Vector-index metadata status checked; HNSW vectors and search quality remain unverified"
+            ),
+            str(vector_report.get("next_step") or "Review vector-index metadata status"),
+        )
+    checks = [config]
+    if vector_check is not None:
+        checks.append(vector_check)
+    if command == "embeddings":
+        selected = live_check or (
+            _embedding_check(settings)
+            if settings is not None
+            else Check(
+                "search_embeddings", "SKIP", "CONFIG_REQUIRED", "Embedding settings unknown"
+            )
+        )
+        checks.append(selected)
+    elif command == "model":
+        selected = model_check or Check(
+            "model_execution", "SKIP", "CONFIG_REQUIRED", "Model settings unknown"
+        )
+        checks.append(selected)
+    else:
+        selected = config
+    required_failed = any(check.status == "FAIL" for check in checks)
     status: Status = (
         "FAIL"
         if required_failed
         else "WARN"
-        if selected.status in {"WARN", "SKIP"} or config.status == "WARN"
+        if any(check.status in {"WARN", "SKIP"} for check in checks)
         else "OK"
     )
     report: dict[str, object] = {
@@ -501,10 +599,16 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
         "command": f"doctor {command}",
         "ok": not required_failed,
         "status": status,
-        "checks": [asdict(config), asdict(selected)]
-        if command == "embeddings"
-        else [asdict(config)],
-        "next_step": config.next_step if config.status == "FAIL" else selected.next_step,
+        "checks": [asdict(check) for check in checks],
+        "next_step": next(
+            (check.next_step for check in checks if check.status == "FAIL" and check.next_step),
+            None,
+        )
+        or next(
+            (check.next_step for check in checks if check.status == "WARN" and check.next_step),
+            None,
+        )
+        or selected.next_step,
     }
     if command == "config" and details and settings is not None:
         # Only allowlisted constant labels and booleans: config paths, DSNs,
@@ -520,7 +624,12 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
         report["probe"] = {
             "performed": dimension is not None or selected.code == "EMBEDDING_PROBE_FAILED",
             "backend_dimension": dimension,
-            "vector_index": "not_inspected",
+            "vector_index": vector_report.get("code") if vector_report else "not_inspected",
+        }
+    if command == "model" and live:
+        report["probe"] = {
+            "performed": selected.code in {"LLM_EXECUTION_REACHABLE", "LLM_PROBE_FAILED"},
+            "response_content_disclosed": False,
         }
     return report
 
@@ -928,7 +1037,7 @@ def run_doctor(
                     print(json.dumps(asset["report"], ensure_ascii=False))
                 print(f"Next: {asset['next_step']}")
             return 0 if asset["ok"] else 1
-        if command in {"config", "embeddings"}:
+        if command in {"config", "embeddings", "model"}:
             focused = _diagnose_focused(command, details=details, live=live)
             if json_output:
                 print(json.dumps(focused, ensure_ascii=False))

@@ -617,7 +617,7 @@ def parse_args() -> argparse.Namespace:
         help="Offline by default; explicit --live probes may contact a provider.",
         description=(
             "Inspect local readiness without providers or changes by default. "
-            "Explicit embeddings/analytics --live may contact a paid provider; "
+            "Explicit embeddings/model/analytics --live may contact a paid provider; "
             "only analytics --export-csv PATH creates a new file."
         ),
     )
@@ -666,8 +666,21 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         dest="doctor_live",
         help=(
-            "Send one synthetic text to the configured provider (network and cost possible); "
-            "no vector-store writes."
+            "Send one synthetic text to the configured embedding provider (network/cost possible); "
+            "also checks local vector-index metadata without writes."
+        ),
+    )
+    model_doctor = doctor_subparsers.add_parser(
+        "model", help="Inspect model execution offline or probe explicitly with --live."
+    )
+    model_doctor.add_argument("--json", action="store_true", dest="doctor_json")
+    model_doctor.add_argument(
+        "--live",
+        action="store_true",
+        dest="doctor_live",
+        help=(
+            "Send one bounded synthetic completion request (network and cost possible); "
+            "the response is discarded."
         ),
     )
     analytics_doctor = doctor_subparsers.add_parser(
