@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -40,6 +41,62 @@ def _config_source() -> tuple[bool, bool]:
     if explicit:
         return True, Path(explicit).expanduser().is_file()
     return False, (Path("config") / "config.json").is_file()
+
+
+def _storage_write_check(identifier: str, path: Path, label: str) -> Check:
+    """Probe effective file creation/write/delete access without touching app data."""
+    directory = path
+    missing_directory = not directory.exists()
+    if missing_directory:
+        # On first run, the application creates storage directories itself. Probe
+        # the nearest existing ancestor without creating the configured directory.
+        directory = directory.parent
+        while not directory.exists() and directory != directory.parent:
+            directory = directory.parent
+    if not directory.is_dir():
+        return Check(
+            identifier,
+            "FAIL",
+            f"{label}_DIRECTORY_UNAVAILABLE",
+            f"{label} storage directory and writable parent are unavailable",
+            "Check the configured storage path and its parent directories",
+        )
+
+    probe_path: str | None = None
+    try:
+        descriptor, probe_path = tempfile.mkstemp(prefix=".promptmanager-doctor-", dir=directory)
+        with os.fdopen(descriptor, "wb") as probe:
+            probe.write(b"PromptManager doctor storage probe\n")
+            probe.flush()
+        Path(probe_path).unlink()
+    except OSError:
+        if probe_path is not None:
+            try:
+                Path(probe_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return Check(
+            identifier,
+            "FAIL",
+            f"{label}_STORAGE_NOT_WRITABLE",
+            f"{label} storage directory does not allow temporary file creation, writing, and cleanup",
+            "Grant the running user create, write, and delete access to the configured storage directory",
+        )
+
+    if missing_directory:
+        return Check(
+            identifier,
+            "WARN",
+            f"{label}_DIRECTORY_NOT_CREATED",
+            f"{label} storage directory does not exist; nearest existing parent allows temporary writes",
+            f"The application must be able to create {label.lower()} storage during startup",
+        )
+    return Check(
+        identifier,
+        "OK",
+        f"{label}_STORAGE_WRITABLE",
+        f"{label} storage directory allows temporary file creation, writing, and cleanup",
+    )
 
 
 def _catalog_check(db_path: Path) -> Check:
@@ -197,12 +254,16 @@ def _diagnose() -> tuple[dict[str, object], list[Check]]:
         checks = [
             config_check,
             _catalog_check(settings.db_path),
+            _storage_write_check("catalog_storage", settings.db_path.parent, "Catalog"),
+            _storage_write_check("vector_storage", settings.chroma_path, "Vector index"),
             _embedding_check(settings),
             _model_check(settings),
         ]
 
     required_failed = any(
-        check.status == "FAIL" for check in checks if check.id in {"config", "local_catalog"}
+        check.status == "FAIL"
+        for check in checks
+        if check.id in {"config", "local_catalog", "catalog_storage", "vector_storage"}
     )
     status: Status = (
         "FAIL"
@@ -817,7 +878,7 @@ def run_doctor(
     suite: Path | None = None,
     path: Path | None = None,
 ) -> int:
-    """Emit a sanitized report or bounded unexpected error without creating state."""
+    """Emit a sanitized report, using only temporary write probes for storage paths."""
     try:
         if command == "index":
             index_report = _diagnose_index()

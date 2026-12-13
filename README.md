@@ -116,7 +116,7 @@ prompt-manager doctor embeddings --json
 prompt-manager doctor analytics --json
 ```
 
-`doctor` reports whether effective settings and existing SQLite catalog metadata can be read, and marks embedding and model access as unprobed; it does not create files, repair data, or call a provider. A missing model/API key warns without failing the local catalog. When a live SQLite WAL has pending data, the shallow read-only check fails closed rather than claiming a current snapshot. For detailed configuration and the existing specialist checks, use:
+`doctor` reports whether effective settings and existing SQLite catalog metadata can be read, and checks whether the catalog and vector-index storage locations allow temporary file creation, writing, and cleanup. The probes remove their temporary files and do not modify catalog/index contents. Embedding and model access remain unprobed; doctor does not repair data or call a provider. A missing model/API key warns without failing the local catalog. When a live SQLite WAL has pending data, the shallow catalog check fails closed rather than claiming a current snapshot. For detailed configuration and the existing specialist checks, use:
 
 ```bash
 prompt-manager --no-gui --print-settings
