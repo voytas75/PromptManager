@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import sqlite3
+import sys
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass
@@ -21,6 +22,30 @@ if TYPE_CHECKING:
 
 Status = Literal["OK", "WARN", "FAIL", "SKIP"]
 
+_ENVIRONMENT_VARIABLES = {
+    "litellm_model": ("PROMPT_MANAGER_LITELLM_MODEL", "LITELLM_MODEL"),
+    "litellm_inference_model": (
+        "PROMPT_MANAGER_LITELLM_INFERENCE_MODEL",
+        "LITELLM_INFERENCE_MODEL",
+    ),
+    "litellm_api_key": (
+        "PROMPT_MANAGER_LITELLM_API_KEY",
+        "LITELLM_API_KEY",
+        "AZURE_OPENAI_API_KEY",
+    ),
+    "litellm_api_base": (
+        "PROMPT_MANAGER_LITELLM_API_BASE",
+        "LITELLM_API_BASE",
+        "AZURE_OPENAI_ENDPOINT",
+    ),
+    "litellm_api_version": (
+        "PROMPT_MANAGER_LITELLM_API_VERSION",
+        "LITELLM_API_VERSION",
+        "AZURE_OPENAI_API_VERSION",
+    ),
+    "embedding_model": ("PROMPT_MANAGER_EMBEDDING_MODEL", "EMBEDDING_MODEL"),
+}
+
 
 @dataclass(frozen=True)
 class Check:
@@ -31,6 +56,70 @@ class Check:
     code: str
     message: str
     next_step: str | None = None
+
+
+def _environment_presence(variable_names: tuple[str, ...]) -> dict[str, list[str] | None]:
+    """Return present variable names by scope without reading values into reports."""
+    result: dict[str, list[str] | None] = {
+        "process": [
+            name for name in variable_names if (os.getenv(name) or "").strip()
+        ],
+        "user": None,
+        "machine": None,
+    }
+    if sys.platform != "win32":
+        return result
+
+    import winreg
+
+    registry_locations = {
+        "user": (winreg.HKEY_CURRENT_USER, r"Environment"),
+        "machine": (
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ),
+    }
+    for scope, (hive, key_path) in registry_locations.items():
+        present: list[str] = []
+        try:
+            with winreg.OpenKey(hive, key_path, 0, winreg.KEY_READ) as key:
+                for name in variable_names:
+                    try:
+                        value, _ = winreg.QueryValueEx(key, name)
+                    except OSError:
+                        continue
+                    if str(value).strip():
+                        present.append(name)
+        except OSError:
+            result[scope] = None
+            continue
+        result[scope] = present
+    return result
+
+
+def _missing_setting_guidance(field: str) -> str | None:
+    """Explain when a Windows environment variable exists outside this process."""
+    variable_names = _ENVIRONMENT_VARIABLES.get(field, ())
+    presence = _environment_presence(variable_names)
+    process_names = presence["process"] or []
+    user_names = presence["user"] or []
+    machine_names = presence["machine"] or []
+    if process_names:
+        return (
+            f"{field} environment variable is present in this process but not effective; "
+            "check whether the explicit JSON configuration overrides it"
+        )
+    if user_names or machine_names:
+        scopes = []
+        if user_names:
+            scopes.append("Windows User")
+        if machine_names:
+            scopes.append("Windows Machine")
+        return (
+            f"{field} is set in {' and '.join(scopes)} environment variables but is absent "
+            "from this process; open a new PowerShell window and rerun doctor"
+        )
+    return None
 
 
 def _config_source() -> tuple[bool, bool]:
@@ -164,24 +253,33 @@ def _catalog_check(db_path: Path) -> Check:
 def _embedding_check(settings: PromptManagerSettings) -> Check:
     backend = (settings.embedding_backend or "deterministic").strip().lower()
     azure_embedding = str(settings.embedding_model or "").lower().startswith("azure/")
-    ready = not (
-        backend in {"litellm", "openai"}
-        and (
-            not settings.embedding_model
-            or not settings.litellm_api_key
-            or (
-                azure_embedding
-                and (not settings.litellm_api_base or not settings.litellm_api_version)
-            )
+    missing: list[str] = []
+    if backend in {"litellm", "openai"}:
+        if not settings.embedding_model:
+            missing.append("embedding_model")
+        if not settings.litellm_api_key:
+            missing.append("litellm_api_key")
+        if azure_embedding and not settings.litellm_api_base:
+            missing.append("litellm_api_base")
+        if azure_embedding and not settings.litellm_api_version:
+            missing.append("litellm_api_version")
+    if missing:
+        fields = ", ".join(missing)
+        guidance = next(
+            (
+                hint
+                for field in missing
+                if (hint := _missing_setting_guidance(field)) is not None
+            ),
+            None,
         )
-    )
-    if not ready:
         return Check(
             "search_embeddings",
             "WARN",
             "EMBEDDING_NOT_CONFIGURED",
-            "Semantic embedding backend not configured; no probe was run",
-            "Configure the embedding backend if semantic search is needed",
+            f"Embedding probe skipped; missing required setting(s): {fields}"
+            + (f". {guidance}" if guidance else ""),
+            guidance or f"Configure {fields} before retrying the embedding probe",
         )
     return Check(
         "search_embeddings",
@@ -195,18 +293,32 @@ def _embedding_check(settings: PromptManagerSettings) -> Check:
 def _model_check(settings: PromptManagerSettings) -> Check:
     models = (settings.litellm_model, settings.litellm_inference_model)
     azure_model = any(str(model).lower().startswith("azure/") for model in models if model)
-    ready = bool(
-        any(models)
-        and settings.litellm_api_key
-        and (not azure_model or (settings.litellm_api_base and settings.litellm_api_version))
-    )
-    if not ready:
+    missing: list[str] = []
+    if not any(models):
+        missing.append("litellm_model or litellm_inference_model")
+    if not settings.litellm_api_key:
+        missing.append("litellm_api_key")
+    if azure_model and not settings.litellm_api_base:
+        missing.append("litellm_api_base")
+    if azure_model and not settings.litellm_api_version:
+        missing.append("litellm_api_version")
+    if missing:
+        fields = ", ".join(missing)
+        guidance = next(
+            (
+                hint
+                for field in missing
+                if (hint := _missing_setting_guidance(field)) is not None
+            ),
+            None,
+        )
         return Check(
             "model_execution",
             "WARN",
             "LLM_NOT_CONFIGURED",
-            "Model execution not configured",
-            "Configure LiteLLM only if you need model runs",
+            f"Model probe skipped; missing required setting(s): {fields}"
+            + (f". {guidance}." if guidance else ""),
+            guidance or f"Configure {fields} before retrying the model probe",
         )
     return Check(
         "model_execution",
@@ -217,16 +329,63 @@ def _model_check(settings: PromptManagerSettings) -> Check:
     )
 
 
+def _provider_failure_check(identifier: str, prefix: str, exc: Exception) -> Check:
+    """Classify common provider failures without printing exception contents."""
+    status_code = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if not isinstance(status_code, int):
+        status_code = getattr(response, "status_code", None)
+    kind = type(exc).__name__.lower()
+    if status_code in {401, 403}:
+        suffix, message, next_step = (
+            "AUTHENTICATION_FAILED",
+            "Provider rejected authentication or access for the configured model",
+            "Check the API key, account permissions, and model access",
+        )
+    elif status_code == 404:
+        suffix, message, next_step = (
+            "MODEL_NOT_FOUND",
+            "Provider could not find the configured model, deployment, or endpoint",
+            "Check the model/deployment name and provider endpoint",
+        )
+    elif status_code == 429:
+        suffix, message, next_step = (
+            "RATE_LIMITED",
+            "Provider rate-limited the diagnostic request",
+            "Check provider quota and retry after the limit resets",
+        )
+    elif status_code in {408, 504} or "timeout" in kind:
+        suffix, message, next_step = (
+            "TIMEOUT",
+            "Provider did not respond before the diagnostic timeout",
+            "Check endpoint reachability and provider response time",
+        )
+    elif status_code in {502, 503} or any(token in kind for token in ("connection", "network")):
+        suffix, message, next_step = (
+            "PROVIDER_UNREACHABLE",
+            "Could not reach the configured provider endpoint",
+            "Check DNS, network access, and the configured endpoint",
+        )
+    elif status_code in {400, 422}:
+        suffix, message, next_step = (
+            "REQUEST_REJECTED",
+            "Provider rejected the diagnostic request for this model configuration",
+            "Check model compatibility and required provider parameters",
+        )
+    else:
+        suffix, message, next_step = (
+            "PROBE_FAILED",
+            "Provider probe failed; exception details were omitted",
+            "Check provider configuration and sanitized application logs",
+        )
+    return Check(identifier, "FAIL", f"{prefix}_{suffix}", message, next_step)
+
+
 def _live_model_check(settings: PromptManagerSettings) -> Check:
     """Send one bounded synthetic completion request without persisting its response."""
-    if _model_check(settings).code == "LLM_NOT_CONFIGURED":
-        return Check(
-            "model_execution",
-            "WARN",
-            "LLM_NOT_CONFIGURED",
-            "Model execution configuration incomplete; no probe was run",
-            "Configure a model and credentials before retrying",
-        )
+    readiness = _model_check(settings)
+    if readiness.code == "LLM_NOT_CONFIGURED":
+        return readiness
     from core.litellm_adapter import get_completion
 
     model = settings.litellm_inference_model or settings.litellm_model
@@ -264,14 +423,8 @@ def _live_model_check(settings: PromptManagerSettings) -> Check:
         )
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Completion response has no text")
-    except Exception:  # provider exceptions can include credentials and raw response text
-        return Check(
-            "model_execution",
-            "FAIL",
-            "LLM_PROBE_FAILED",
-            "Model execution probe failed; provider details were omitted",
-            "Check provider configuration and availability before retrying",
-        )
+    except Exception as exc:  # provider exceptions can include credentials and raw response text
+        return _provider_failure_check("model_execution", "LLM", exc)
     return Check(
         "model_execution",
         "OK",
@@ -486,17 +639,8 @@ def _live_embedding_check(settings: PromptManagerSettings) -> tuple[Check, int |
             for value in vector
         ):
             raise ValueError("Invalid embedding vector")
-    except Exception:  # provider exceptions can include credentials and raw response text
-        return (
-            Check(
-                "search_embeddings",
-                "FAIL",
-                "EMBEDDING_PROBE_FAILED",
-                "Embedding probe failed; vector index not inspected",
-                "Check provider configuration and availability before a new approved probe",
-            ),
-            None,
-        )
+    except Exception as exc:  # provider exceptions can include credentials and raw response text
+        return _provider_failure_check("search_embeddings", "EMBEDDING", exc), None
     return (
         Check(
             "search_embeddings",
@@ -610,6 +754,21 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
         )
         or selected.next_step,
     }
+    if command in {"embeddings", "model"}:
+        fields = (
+            ("embedding_model", "litellm_api_key", "litellm_api_base", "litellm_api_version")
+            if command == "embeddings"
+            else (
+                "litellm_model",
+                "litellm_inference_model",
+                "litellm_api_key",
+                "litellm_api_base",
+                "litellm_api_version",
+            )
+        )
+        report["environment_variable_presence"] = {
+            field: _environment_presence(_ENVIRONMENT_VARIABLES[field]) for field in fields
+        }
     if command == "config" and details and settings is not None:
         # Only allowlisted constant labels and booleans: config paths, DSNs,
         # model names, sources and free-form validator text can carry secrets.
@@ -617,8 +776,17 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
             "source": "explicit" if explicit else "default",
             "config_file_present": exists,
             "credential_present": bool(settings.litellm_api_key),
+            "model_configured": bool(settings.litellm_model),
+            "inference_model_configured": bool(settings.litellm_inference_model),
+            "embedding_model_configured": bool(settings.embedding_model),
+            "api_base_configured": bool(settings.litellm_api_base),
+            "api_version_configured": bool(settings.litellm_api_version),
             "database_path_configured": bool(settings.db_path),
             "vector_path_configured": bool(settings.chroma_path),
+            "environment_variable_presence": {
+                field: _environment_presence(names)
+                for field, names in _ENVIRONMENT_VARIABLES.items()
+            },
         }
     if command == "embeddings" and live:
         report["probe"] = {
