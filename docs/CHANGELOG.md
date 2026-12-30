@@ -4,6 +4,9 @@ All notable changes to **Prompt Manager** will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- Update LiteLLM to 1.101.0 for GHSA-237m-2qxv-ww7c.
+
 ### Changed
 - Quick Capture Save Draft automatically generates blank title/description, category, tags and scenarios using the configured model. Category/tags use a strictly validated model JSON response, with no classifier or keyword fallback. Explicit title/note, source, cleaned body and draft state are retained; model tags merge after explicit tags. Capture guidance discloses model use; an acknowledged, untimed saved-outcome message precedes the editor and reports model-generated success, no model, or failure. Category/tags respect the independent category route, generated category slugs are recomputed and registry-compatible, and Quick Capture scenarios reject invalid JSON values without changing ordinary-editor parsing. Metadata generation and initial creation share the background processing indicator; creation domain errors are reported. Failed/incomplete generation saves the deterministic draft; ordinary create/edit remains explicit-consent only.
 
