@@ -115,11 +115,15 @@ def test_doctor_offline_existing_database_is_read_only(tmp_path: Path) -> None:
     assert [item["id"] for item in report["checks"]] == [
         "config",
         "local_catalog",
+        "catalog_storage",
+        "vector_storage",
         "search_embeddings",
         "model_execution",
     ]
     checks = {item["id"]: item for item in report["checks"]}
     assert checks["local_catalog"]["status"] == "OK"
+    assert checks["catalog_storage"]["status"] == "OK"
+    assert checks["vector_storage"]["status"] == "WARN"
     assert checks["model_execution"]["status"] == "WARN"
     assert set(tmp_path.iterdir()) == before
     assert config.read_bytes() == original_config
@@ -678,6 +682,7 @@ def test_doctor_embeddings_offline_does_not_probe_or_create_state(tmp_path: Path
 
 
 def test_doctor_embeddings_live_probe_is_bounded_and_sanitized(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -701,6 +706,8 @@ def test_doctor_embeddings_live_probe_is_bounded_and_sanitized(
         litellm_api_base="https://example.openai.azure.com/",
         litellm_api_version="2024-01-01",
         embedding_device=None,
+        db_path=tmp_path / "catalog.db",
+        chroma_path=tmp_path / "chroma",
     )
     monkeypatch.setattr(doctor, "load_settings", lambda: settings)
     monkeypatch.setattr(doctor, "_config_source", lambda: (True, True))
@@ -718,7 +725,7 @@ def test_doctor_embeddings_live_probe_is_bounded_and_sanitized(
     assert live["probe"] == {
         "performed": True,
         "backend_dimension": 3,
-        "vector_index": "not_inspected",
+        "vector_index": "DB_NOT_CREATED",
     }
     assert len(requests) == 1
     assert requests[0]["input"] == ["Prompt Manager diagnostics probe"]
@@ -730,6 +737,7 @@ def test_doctor_embeddings_live_probe_is_bounded_and_sanitized(
 
 
 def test_doctor_embeddings_live_failure_is_sanitized_without_retry(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -752,16 +760,17 @@ def test_doctor_embeddings_live_failure_is_sanitized_without_retry(
         litellm_api_base="https://example.openai.azure.com/",
         litellm_api_version="2024-01-01",
         embedding_device=None,
+        db_path=tmp_path / "catalog.db",
+        chroma_path=tmp_path / "chroma",
     )
     monkeypatch.setattr(doctor, "load_settings", lambda: settings)
     monkeypatch.setattr(doctor, "_config_source", lambda: (True, True))
     assert doctor.run_doctor(command="embeddings", json_output=True, live=True) == 1
     output = capsys.readouterr()
     assert output.err == ""
-    assert json.loads(output.out)["checks"][-1]["code"] == "EMBEDDING_PROBE_FAILED"
-    assert json.loads(output.out)["next_step"] == (
-        "Check provider configuration and availability before a new approved probe"
-    )
+    report = json.loads(output.out)
+    assert report["checks"][-1]["code"] == "EMBEDDING_PROBE_FAILED"
+    assert report["next_step"] == "Check provider configuration and sanitized application logs"
     assert "private-" not in output.out
     assert len(requests) == 1
 
@@ -783,15 +792,22 @@ def test_doctor_config_invalid_explicit_source_is_diagnosed(tmp_path: Path) -> N
     assert set(tmp_path.iterdir()) == set()
 
 
-def test_focused_doctor_checks_do_not_inherit_unrelated_catalog_failure(tmp_path: Path) -> None:
+def test_doctor_only_checks_catalog_when_needed(tmp_path: Path) -> None:
     config = _config(tmp_path)
     (tmp_path / "catalog.db").write_bytes(b"bad sqlite")
-    for command in ("config", "embeddings"):
-        result = _invoke(tmp_path, config, command, "--json")
-        assert result.returncode == 0, result.stderr
-        report = json.loads(result.stdout)
-        assert report["ok"] is True
-        assert "DB_UNREADABLE" not in result.stdout
+
+    config_result = _invoke(tmp_path, config, "config", "--json")
+    assert config_result.returncode == 0, config_result.stderr
+    assert json.loads(config_result.stdout)["ok"] is True
+    assert "DB_UNREADABLE" not in config_result.stdout
+
+    embeddings_result = _invoke(tmp_path, config, "embeddings", "--json")
+    assert embeddings_result.returncode == 1, embeddings_result.stderr
+    report = json.loads(embeddings_result.stdout)
+    assert report["ok"] is False
+    checks = {item["id"]: item for item in report["checks"]}
+    assert checks["vector_index"]["status"] == "FAIL"
+    assert checks["vector_index"]["code"] == "DB_UNREADABLE"
 
 
 def test_doctor_config_detail_source_precedence_without_secret_values(tmp_path: Path) -> None:
