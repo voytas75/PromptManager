@@ -61,9 +61,7 @@ class Check:
 def _environment_presence(variable_names: tuple[str, ...]) -> dict[str, list[str] | None]:
     """Return present variable names by scope without reading values into reports."""
     result: dict[str, list[str] | None] = {
-        "process": [
-            name for name in variable_names if (os.getenv(name) or "").strip()
-        ],
+        "process": [name for name in variable_names if (os.getenv(name) or "").strip()],
         "user": None,
         "machine": None,
     }
@@ -168,8 +166,10 @@ def _storage_write_check(identifier: str, path: Path, label: str) -> Check:
             identifier,
             "FAIL",
             f"{label}_STORAGE_NOT_WRITABLE",
-            f"{label} storage directory does not allow temporary file creation, writing, and cleanup",
-            "Grant the running user create, write, and delete access to the configured storage directory",
+            f"{label} storage directory does not allow temporary file creation, "
+            "writing, and cleanup",
+            "Grant the running user create, write, and delete access to the "
+            "configured storage directory",
         )
 
     if missing_directory:
@@ -177,7 +177,8 @@ def _storage_write_check(identifier: str, path: Path, label: str) -> Check:
             identifier,
             "WARN",
             f"{label}_DIRECTORY_NOT_CREATED",
-            f"{label} storage directory does not exist; nearest existing parent allows temporary writes",
+            f"{label} storage directory does not exist; "
+            "nearest existing parent allows temporary writes",
             f"The application must be able to create {label.lower()} storage during startup",
         )
     return Check(
@@ -266,11 +267,7 @@ def _embedding_check(settings: PromptManagerSettings) -> Check:
     if missing:
         fields = ", ".join(missing)
         guidance = next(
-            (
-                hint
-                for field in missing
-                if (hint := _missing_setting_guidance(field)) is not None
-            ),
+            (hint for field in missing if (hint := _missing_setting_guidance(field)) is not None),
             None,
         )
         return Check(
@@ -305,11 +302,7 @@ def _model_check(settings: PromptManagerSettings) -> Check:
     if missing:
         fields = ", ".join(missing)
         guidance = next(
-            (
-                hint
-                for field in missing
-                if (hint := _missing_setting_guidance(field)) is not None
-            ),
+            (hint for field in missing if (hint := _missing_setting_guidance(field)) is not None),
             None,
         )
         return Check(
@@ -707,7 +700,10 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
             (
                 "Vector-index metadata is inconsistent with the catalog"
                 if index_code == "INDEX_METADATA_MISMATCH"
-                else "Vector-index metadata status checked; HNSW vectors and search quality remain unverified"
+                else (
+                    "Vector-index metadata status checked; "
+                    "HNSW vectors and search quality remain unverified"
+                )
             ),
             str(vector_report.get("next_step") or "Review vector-index metadata status"),
         )
@@ -718,9 +714,7 @@ def _diagnose_focused(command: str, *, details: bool, live: bool = False) -> dic
         selected = live_check or (
             _embedding_check(settings)
             if settings is not None
-            else Check(
-                "search_embeddings", "SKIP", "CONFIG_REQUIRED", "Embedding settings unknown"
-            )
+            else Check("search_embeddings", "SKIP", "CONFIG_REQUIRED", "Embedding settings unknown")
         )
         checks.append(selected)
     elif command == "model":
