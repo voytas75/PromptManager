@@ -31,7 +31,7 @@ from .prompt_status import PromptStatusConflictError, set_prompt_active
 
 if TYPE_CHECKING:
     import uuid
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
     from pathlib import Path
 
 
@@ -403,6 +403,16 @@ class PromptStoreMixin:
         except sqlite3.Error as exc:
             raise RepositoryError("Failed to fetch prompt list") from exc
         return [self._row_to_prompt(row) for row in rows]
+
+    def seed_vector_index(self, write: Callable[[Iterable[Prompt]], None]) -> None:
+        """Copy stored embeddings while holding the catalog-to-index lock order."""
+        try:
+            with _connect(self._db_path) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute("SELECT * FROM prompts WHERE ext4 IS NOT NULL")
+                write(self._row_to_prompt(row) for row in rows)
+        except sqlite3.Error as exc:
+            raise RepositoryError("Failed to load stored embeddings") from exc
 
     def get_prompts_for_ids(self, prompt_ids: Sequence[uuid.UUID]) -> list[Prompt]:
         """Return prompts that match provided identifiers in input order."""

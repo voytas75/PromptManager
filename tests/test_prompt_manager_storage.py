@@ -31,10 +31,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from pathlib import Path
 
-    from chromadb.api import ClientAPI  # type: ignore[reportMissingTypeArgument]
-
     from core.embedding import EmbeddingSyncWorker
     from core.prompt_manager.backends import RedisClientProtocol
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallback
     ClientAPI = Any  # type: ignore[assignment]
     Callable = Any

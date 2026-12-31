@@ -65,7 +65,16 @@ def _console_invoke(
     root: Path, config: Path | None, *arguments: str
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(REPO_ROOT / ".venv" / "bin" / "prompt-manager"), "doctor", *arguments],
+        [
+            str(
+                REPO_ROOT
+                / ".venv"
+                / ("Scripts" if os.name == "nt" else "bin")
+                / ("prompt-manager.exe" if os.name == "nt" else "prompt-manager")
+            ),
+            "doctor",
+            *arguments,
+        ],
         cwd=root,
         env=_environment(root, config),
         input="",
@@ -839,15 +848,9 @@ def test_doctor_index_reads_exact_ids_without_provider_or_writes(tmp_path: Path)
     from core.repository.read_only_index import read_index_metadata_ids
 
     chroma = tmp_path / "chroma"
-    from chromadb import PersistentClient
-    from chromadb.config import Settings
+    from core.vector_index import SQLiteIndexClient
 
-    client = PersistentClient(
-        path=str(chroma),
-        settings=Settings(
-            anonymized_telemetry=False, is_persistent=True, persist_directory=str(chroma)
-        ),
-    )
+    client = SQLiteIndexClient(chroma)
     collection = client.get_or_create_collection(name="prompt_manager")
     collection.add(ids=["synthetic-a", "synthetic-b"], embeddings=[[0.1, 0.2], [0.3, 0.4]])
     before = {
@@ -885,15 +888,9 @@ def test_doctor_index_reports_metadata_parity_without_claiming_vector_health(
         lambda: SimpleNamespace(db_path=db, chroma_path=tmp_path / "chroma"),
     )
     chroma = tmp_path / "chroma"
-    from chromadb import PersistentClient
-    from chromadb.config import Settings
+    from core.vector_index import SQLiteIndexClient
 
-    client = PersistentClient(
-        path=str(chroma),
-        settings=Settings(
-            anonymized_telemetry=False, is_persistent=True, persist_directory=str(chroma)
-        ),
-    )
+    client = SQLiteIndexClient(chroma)
     collection = client.get_or_create_collection(name="prompt_manager")
     collection.add(ids=[str(prompt_id)], embeddings=[[0.1, 0.2]])
     before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
@@ -941,13 +938,9 @@ def test_doctor_index_reports_missing_metadata_id_not_just_equal_counts(
         )
     )
     chroma = tmp_path / "chroma"
-    from chromadb import PersistentClient
-    from chromadb.config import Settings
+    from core.vector_index import SQLiteIndexClient
 
-    client = PersistentClient(
-        path=str(chroma),
-        settings=Settings(anonymized_telemetry=False, is_persistent=True),
-    )
+    client = SQLiteIndexClient(chroma)
     collection = client.get_or_create_collection(name="prompt_manager")
     collection.add(ids=["different-id"], embeddings=[[0.1, 0.2]])
     monkeypatch.setattr(
@@ -972,7 +965,7 @@ def test_doctor_index_rejects_pending_wal_and_unknown_schema_without_writes(
 
     chroma = tmp_path / "chroma"
     chroma.mkdir()
-    db = chroma / "chroma.sqlite3"
+    db = chroma / "prompt_vectors.sqlite3"
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE unknown_schema (id TEXT)")
     before = db.read_bytes()
@@ -1019,7 +1012,7 @@ def test_doctor_index_unreadable_catalog_skips_existing_index(
     (tmp_path / "catalog.db").write_bytes(b"not sqlite")
     chroma = tmp_path / "chroma"
     chroma.mkdir()
-    (chroma / "chroma.sqlite3").write_bytes(b"private-index")
+    (chroma / "prompt_vectors.sqlite3").write_bytes(b"private-index")
     before = {p.relative_to(tmp_path): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
     result = _console_invoke(tmp_path, config, "index", "--json")
     assert result.returncode == 1, result.stderr

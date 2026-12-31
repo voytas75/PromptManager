@@ -15,7 +15,7 @@ from core.prompt_manager import PromptManager
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from pathlib import Path
 
-    from chromadb.api import ClientAPI
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallback for typing
     ClientAPI = Any
 

@@ -12,8 +12,7 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from chromadb.errors import ChromaError
-
+from core.vector_index import VectorIndexError as ChromaError
 from models.prompt_model import Prompt
 
 from ..embedding import EmbeddingGenerationError

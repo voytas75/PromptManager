@@ -1,4 +1,4 @@
-"""Inspect Chroma SQLite metadata without starting its writable client."""
+"""Inspect SQLite index IDs without opening a writable connection."""
 
 from __future__ import annotations
 
@@ -6,46 +6,32 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from core.vector_index import INDEX_FILE
+
 
 class IndexReadError(Exception):
     """The existing index metadata cannot be safely inspected."""
 
 
 def read_index_metadata_ids(path: Path) -> set[str]:
-    """Read exact IDs from the known Chroma 1.5 metadata segment, not HNSW."""
-    db = path / "chroma.sqlite3"
+    """Read the prompt collection's IDs without running the vector backend."""
+    db = path / INDEX_FILE
     sidecars = (Path(f"{db}-wal"), Path(f"{db}-journal"))
     try:
-        if not db.is_file():
+        if not db.is_file() or db.is_symlink():
             raise IndexReadError("Index metadata is missing")
         if any(item.exists() and item.stat().st_size for item in sidecars):
             raise IndexReadError("Index metadata has pending journal data")
         uri = db.resolve().as_uri() + "?mode=ro&immutable=1"
         with closing(sqlite3.connect(uri, uri=True, timeout=1)) as connection:
-            columns = {
-                table: {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
-                for table in ("collections", "segments", "embeddings")
-            }
-            expected = {
-                "collections": {"id", "name"},
-                "segments": {"id", "scope", "collection"},
-                "embeddings": {"segment_id", "embedding_id"},
-            }
-            if any(not fields.issubset(columns[table]) for table, fields in expected.items()):
-                raise IndexReadError("Unsupported index metadata schema")
-            collections = connection.execute(
-                "SELECT id FROM collections WHERE name=?", ("prompt_manager",)
-            ).fetchall()
-            if len(collections) != 1:
-                raise IndexReadError("Expected collection is unavailable or ambiguous")
-            segments = connection.execute(
-                "SELECT id FROM segments WHERE collection=? AND scope=?",
-                (collections[0][0], "METADATA"),
-            ).fetchall()
-            if len(segments) != 1:
-                raise IndexReadError("Index metadata segment is unavailable or ambiguous")
+            connection.execute("PRAGMA trusted_schema = OFF")
+            row = connection.execute(
+                "SELECT seeded FROM collections WHERE name = ?", ("prompt_manager",)
+            ).fetchone()
+            if row is None:
+                raise IndexReadError("Expected collection is missing")
             rows = connection.execute(
-                "SELECT embedding_id FROM embeddings WHERE segment_id=?", (segments[0][0],)
+                "SELECT id FROM vectors WHERE collection = ?", ("prompt_manager",)
             ).fetchall()
         if any(item.exists() and item.stat().st_size for item in sidecars):
             raise IndexReadError("Index metadata changed during inspection")

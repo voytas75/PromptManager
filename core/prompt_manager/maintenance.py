@@ -24,7 +24,7 @@ from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from chromadb.errors import ChromaError
+from core.vector_index import INDEX_FILE, VectorIndexError as ChromaError
 
 from ..embedding import EmbeddingGenerationError
 from ..exceptions import PromptManagerError, PromptStorageError
@@ -368,7 +368,7 @@ class MaintenanceMixin:
     def compact_vector_store(self) -> None:
         """Vacuum and truncate the persistent Chroma SQLite store."""
         manager = self._as_prompt_manager()
-        db_path = manager.chroma_path / "chroma.sqlite3"
+        db_path = manager.chroma_path / INDEX_FILE
         if not db_path.exists():
             raise PromptStorageError(f"Chroma persistence database missing at {db_path}.")
         self._persist_chroma_client()
@@ -383,7 +383,7 @@ class MaintenanceMixin:
     def optimize_vector_store(self) -> None:
         """Refresh SQLite statistics to optimize Chroma query planning."""
         manager = self._as_prompt_manager()
-        db_path = manager.chroma_path / "chroma.sqlite3"
+        db_path = manager.chroma_path / INDEX_FILE
         if not db_path.exists():
             raise PromptStorageError(f"Chroma persistence database missing at {db_path}.")
         self._persist_chroma_client()
@@ -404,7 +404,7 @@ class MaintenanceMixin:
     def verify_vector_store(self) -> str:
         """Run integrity checks against the persistent Chroma store."""
         manager = self._as_prompt_manager()
-        db_path = manager.chroma_path / "chroma.sqlite3"
+        db_path = manager.chroma_path / INDEX_FILE
         if not db_path.exists():
             raise PromptStorageError(f"Chroma persistence database missing at {db_path}.")
 
