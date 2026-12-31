@@ -5,16 +5,16 @@ from __future__ import annotations
 import sqlite3
 import threading
 import uuid
-from typing import TYPE_CHECKING, Any, cast, override
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from chromadb.errors import ChromaError
 
 from core.catalog_check import run_catalog_check
 from core.exceptions import PromptDeletionBlockedError, PromptDeletionPartialError
 from core.prompt_manager import PromptManager, PromptVersionError
 from core.repository import PromptRepository, RepositoryError, RepositoryNotFoundError
 from core.repository.prompt_dependencies import PromptDeleteBlockedError
+from core.vector_index import VectorIndexError as ChromaError
 from models.prompt_chain_model import PromptChain, PromptChainStep
 from models.prompt_model import Prompt
 
@@ -162,10 +162,7 @@ def test_manager_reports_partial_if_catalog_write_fails_after_index_removal(
 
 def test_manager_reports_partial_if_chroma_deletes_then_raises(tmp_path: Path) -> None:
     class PostDeleteChromaError(ChromaError):
-        @classmethod
-        @override
-        def name(cls) -> str:
-            return "post_delete_test"
+        """Synthetic failure after deleting a vector."""
 
     repo = PromptRepository(str(tmp_path / "catalog.db"))
     parent = _prompt("Parent")

@@ -18,8 +18,6 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from chromadb.errors import ChromaError
-from overrides import override  # pyright: ignore[reportUnknownVariableType]
 
 from core.embedding import EmbeddingGenerationError, EmbeddingSyncWorker
 from core.exceptions import CategoryError, CategoryNotFoundError, CategoryStorageError
@@ -41,6 +39,7 @@ from core.prompt_manager import (
     ScenarioGenerationError,
 )
 from core.repository import PromptRepository, RepositoryError, RepositoryNotFoundError
+from core.vector_index import VectorIndexError as ChromaError
 from models.category_model import PromptCategory, slugify_category
 from models.prompt_model import ExecutionStatus, Prompt, PromptExecution, PromptVersion
 from prompt_templates import DEFAULT_PROMPT_TEMPLATES
@@ -50,7 +49,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing helpers
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from chromadb.api import ClientAPI  # type: ignore[reportMissingTypeArgument]
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallback when chromadb isn't available
     ClientAPI = Any  # type: ignore[assignment]
 
@@ -223,11 +222,6 @@ class _TestChromaError(ChromaError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
-
-    @classmethod
-    @override
-    def name(cls) -> str:
-        return "test"
 
 
 def _pm(manager: PromptManager) -> Any:
@@ -457,7 +451,7 @@ def prompt_manager(
 
 def _ensure_chroma_database(chroma_dir: Path) -> Path:
     """Create or return the Chroma SQLite path used for maintenance operations."""
-    db_path = chroma_dir / "chroma.sqlite3"
+    db_path = chroma_dir / "prompt_vectors.sqlite3"
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(db_path)) as connection:
         connection.execute("CREATE TABLE IF NOT EXISTS diagnostics (id INTEGER PRIMARY KEY)")
@@ -712,7 +706,7 @@ def test_verify_vector_store_missing_database_raises(
     prompt_manager: tuple[PromptManager, _DummyCollection, _DummyChromaClient, Path],
 ) -> None:
     manager, _, _, chroma_dir = prompt_manager
-    db_path = chroma_dir / "chroma.sqlite3"
+    db_path = chroma_dir / "prompt_vectors.sqlite3"
     if db_path.exists():
         db_path.unlink()
     with pytest.raises(PromptStorageError):
@@ -867,7 +861,7 @@ def test_optimize_vector_store_missing_database_raises(
     prompt_manager: tuple[PromptManager, _DummyCollection, _DummyChromaClient, Path],
 ) -> None:
     manager, _, _, chroma_dir = prompt_manager
-    db_path = chroma_dir / "chroma.sqlite3"
+    db_path = chroma_dir / "prompt_vectors.sqlite3"
     if db_path.exists():
         db_path.unlink()
     with pytest.raises(PromptStorageError):

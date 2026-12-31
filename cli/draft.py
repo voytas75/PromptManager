@@ -14,16 +14,17 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
 from config import SettingsError, load_settings
 from core.repository import RepositoryError
 from core.repository.prompt_dependencies import deletion_dependencies
+from core.vector_index import INDEX_FILE, delete_existing_vector
 from models.prompt_model import Prompt
 
 if TYPE_CHECKING:
     from argparse import Namespace
+    from pathlib import Path
 
 _MAX_BODY_BYTES = 1024 * 1024
 _COLUMNS = (
@@ -322,66 +323,27 @@ def _save(
 
 
 def _delete_index(index: Path, draft_id: str) -> bool:
-    """Remove an existing vector without creating an index or calling an embedding provider."""
+    """Remove an existing SQLite vector without starting the index."""
     if not index.exists():
         return False
     if not index.is_dir() or index.is_symlink():
         raise DraftError("INDEX_UNAVAILABLE", "Local vector index cannot be safely opened.")
-    db = index / "chroma.sqlite3"
+    db = index / INDEX_FILE
     if not db.is_file() or db.is_symlink():
         raise DraftError("INDEX_UNAVAILABLE", "Local vector index cannot be safely opened.")
     try:
-        # Never start Chroma for a missing collection/ID: PersistentClient is a
-        # writer and can bootstrap even an existing empty SQLite file.
-        sidecars = [Path(f"{db}{suffix}") for suffix in ("-wal", "-journal")]
-        if any(path.exists() and path.stat().st_size for path in sidecars):
-            raise DraftError("INDEX_UNAVAILABLE", "Local index has pending journal data.")
-        uri = db.resolve().as_uri() + "?mode=ro&immutable=1"
-        with closing(sqlite3.connect(uri, uri=True)) as read:
-            expected = {
-                "collections": {"id", "name"},
-                "segments": {"id", "scope", "collection"},
-                "embeddings": {"segment_id", "embedding_id"},
-            }
-            for table, fields in expected.items():
-                columns = {str(row[1]) for row in read.execute(f"PRAGMA table_info({table})")}
-                if not fields.issubset(columns):
-                    raise DraftError("INDEX_UNAVAILABLE", "Local index schema is unsupported.")
-            collections = read.execute(
-                "SELECT id FROM collections WHERE name=?", ("prompt_manager",)
-            ).fetchall()
-            if not collections:
-                return False
-            if len(collections) != 1:
-                raise DraftError("INDEX_UNAVAILABLE", "Local index collection is ambiguous.")
-            segments = read.execute(
-                "SELECT id FROM segments WHERE collection=? AND scope='METADATA'",
-                (collections[0][0],),
-            ).fetchall()
-            if len(segments) != 1:
-                raise DraftError("INDEX_UNAVAILABLE", "Local index segment is unavailable.")
-            found = (
-                read.execute(
-                    "SELECT 1 FROM embeddings WHERE segment_id=? AND embedding_id=? LIMIT 1",
-                    (segments[0][0], draft_id),
-                ).fetchone()
-                is not None
-            )
-        if any(path.exists() and path.stat().st_size for path in sidecars):
-            raise DraftError("INDEX_UNAVAILABLE", "Local index changed during inspection.")
-        if not found:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("PRAGMA trusted_schema = OFF")
+            found = conn.execute(
+                "SELECT 1 FROM vectors WHERE collection = ? AND id = ?",
+                ("prompt_manager", draft_id),
+            ).fetchone()
+        if found is None:
             return False
-    except DraftError:
-        raise
-    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+    except (sqlite3.Error, OSError, ValueError) as exc:
         raise DraftError("INDEX_UNAVAILABLE", "Local vector index cannot be inspected.") from exc
     try:
-        import chromadb
-
-        client = chromadb.PersistentClient(path=str(index))
-        collection = client.get_collection(name="prompt_manager")
-        collection.delete(ids=[draft_id])
-        return True
+        return delete_existing_vector(db, "prompt_manager", draft_id)
     except Exception as exc:  # noqa: BLE001 - mutation may precede raised error
         raise DraftError(
             "PARTIAL_DELETE",

@@ -15,6 +15,7 @@ import types
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
@@ -40,10 +41,9 @@ if TYPE_CHECKING:
     import builtins
     from collections.abc import Callable, Sequence
 
-    from chromadb.api import ClientAPI  # type: ignore[reportMissingTypeArgument]
-
     from core.prompt_manager.backends import RedisClientProtocol
     from core.repository import PromptRepository
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallback when chromadb isn't available
     ClientAPI = Any  # type: ignore[assignment]
     RedisClientProtocol = Any
@@ -117,11 +117,6 @@ class _TestChromaError(ChromaError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message)
-
-    @classmethod
-    @override
-    def name(cls) -> str:
-        return "test"
 
 
 def _as_repository(repo: object) -> PromptRepository:
@@ -593,9 +588,6 @@ def test_prompt_manager_falls_back_to_persistent_client(monkeypatch: pytest.Monk
     collection = _StubCollection()
     repository = _RecordingRepository()
 
-    def _failing_client(*_: Any, **__: Any) -> None:
-        raise RuntimeError("client init failed")
-
     class _PersistentClient:
         def __init__(
             self, *, path: str | None = None
@@ -608,14 +600,13 @@ def test_prompt_manager_falls_back_to_persistent_client(monkeypatch: pytest.Monk
             return collection
 
     persistent_client = _PersistentClient(path=None)
-    monkeypatch.setattr("core.prompt_manager.chromadb.Client", _failing_client)
 
-    def _persistent_client_factory(path: str) -> _PersistentClient:
-        assert path == "/tmp/chroma"
+    def _persistent_client_factory(path: Path) -> _PersistentClient:
+        assert Path(path) == Path("/tmp/chroma")
         return persistent_client
 
     monkeypatch.setattr(
-        "core.prompt_manager.chromadb.PersistentClient",
+        "core.prompt_manager.backends.SQLiteIndexClient",
         _persistent_client_factory,
     )
 

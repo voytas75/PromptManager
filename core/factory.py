@@ -44,11 +44,11 @@ except ImportError:  # pragma: no cover - redis optional dependency
     redis = None  # type: ignore
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from chromadb.api import ClientAPI
     from redis import Redis
 
     from config import PromptManagerSettings
     from config.settings import PromptTemplateOverrides
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - typing only
     ClientAPI = Any
     PromptManagerSettings = Any

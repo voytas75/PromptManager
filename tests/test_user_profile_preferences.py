@@ -17,7 +17,7 @@ from models.prompt_model import Prompt, UserProfile
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from chromadb.api import ClientAPI  # type: ignore[reportMissingTypeArgument]
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallback
     ClientAPI = Any  # type: ignore[assignment]
 

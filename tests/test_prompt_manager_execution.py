@@ -28,9 +28,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
     from pathlib import Path
 
-    from chromadb.api import ClientAPI  # type: ignore[reportMissingTypeArgument]
-
     from core.embedding import EmbeddingProvider
+    from core.vector_index import ClientAPI
 else:  # pragma: no cover - runtime fallbacks when optional deps missing
     ClientAPI = Any  # type: ignore[assignment]
     EmbeddingProvider = Any  # type: ignore[assignment]

@@ -59,7 +59,10 @@ def _run(
         PYTHONDONTWRITEBYTECODE="1",
         CHROMA_ANONYMIZED_TELEMETRY="0",
     )
-    front = [sys.executable, "-m", "main"] if module else [str(ROOT / ".venv/bin/prompt-manager")]
+    launcher = (
+        ROOT / ".venv" / ("Scripts/prompt-manager.exe" if os.name == "nt" else "bin/prompt-manager")
+    )
+    front = [sys.executable, "-m", "main"] if module else [str(launcher)]
     return subprocess.run(
         [*front, *args],
         cwd=tmp_path,
@@ -261,8 +264,7 @@ def test_draft_delete_retains_catalog_if_existing_index_unavailable(tmp_path: Pa
 def test_draft_delete_refuses_dependents_before_index_mutation(
     tmp_path: Path, dependency: str
 ) -> None:
-    import chromadb
-
+    from core.vector_index import SQLiteIndexClient
     from models.prompt_chain_model import PromptChain, PromptChainStep
 
     config, db, index = _setup(tmp_path)
@@ -295,7 +297,7 @@ def test_draft_delete_refuses_dependents_before_index_mutation(
                 ],
             )
         )
-    client = chromadb.PersistentClient(path=str(index))
+    client = SQLiteIndexClient(path=str(index))
     collection = client.get_or_create_collection("prompt_manager")
     collection.add(ids=[draft_id], embeddings=[[0.1, 0.2]])
     result = _run(tmp_path, config, "draft", "delete", draft_id, "--yes", "--json")
@@ -322,12 +324,12 @@ def test_draft_delete_corrupt_relations_uses_safe_json_error(tmp_path: Path) -> 
 
 
 def test_draft_delete_removes_existing_local_index_entry(tmp_path: Path) -> None:
-    import chromadb
+    from core.vector_index import SQLiteIndexClient
 
     config, db, index = _setup(tmp_path)
     draft_id = _existing(db)
     unrelated = _existing(db, draft=False)
-    client = chromadb.PersistentClient(path=str(index))
+    client = SQLiteIndexClient(path=str(index))
     collection = client.get_or_create_collection("prompt_manager")
     collection.add(ids=[draft_id, unrelated], embeddings=[[0.1, 0.2], [0.3, 0.4]])
     deleted = _run(tmp_path, config, "draft", "delete", draft_id, "--yes", "--json")
@@ -342,40 +344,40 @@ def test_draft_delete_removes_existing_local_index_entry(tmp_path: Path) -> None
 
 
 def test_draft_delete_with_existing_index_without_collection(tmp_path: Path) -> None:
-    import chromadb
+    from core.vector_index import SQLiteIndexClient
 
     config, db, index = _setup(tmp_path)
     draft_id = _existing(db)
-    chromadb.PersistentClient(path=str(index))
-    before = (index / "chroma.sqlite3").read_bytes()
+    SQLiteIndexClient(path=str(index))
+    before = (index / "prompt_vectors.sqlite3").read_bytes()
     deleted = _run(tmp_path, config, "draft", "delete", draft_id, "--yes", "--json")
     assert deleted.returncode == 0, deleted.stderr
     assert json.loads(deleted.stdout)["id"] == draft_id
-    assert (index / "chroma.sqlite3").read_bytes() == before
+    assert (index / "prompt_vectors.sqlite3").read_bytes() == before
 
 
 def test_draft_delete_does_not_write_index_without_matching_entry(tmp_path: Path) -> None:
-    import chromadb
+    from core.vector_index import SQLiteIndexClient
 
     config, db, index = _setup(tmp_path)
     draft_id = _existing(db)
-    client = chromadb.PersistentClient(path=str(index))
+    client = SQLiteIndexClient(path=str(index))
     collection = client.get_or_create_collection("prompt_manager")
     unrelated = str(uuid.uuid4())
     collection.add(ids=[unrelated], embeddings=[[0.1, 0.2]])
-    before = (index / "chroma.sqlite3").read_bytes()
+    before = (index / "prompt_vectors.sqlite3").read_bytes()
     deleted = _run(tmp_path, config, "draft", "delete", draft_id, "--yes", "--json")
     assert deleted.returncode == 0, deleted.stderr
-    assert (index / "chroma.sqlite3").read_bytes() == before
+    assert (index / "prompt_vectors.sqlite3").read_bytes() == before
     assert collection.get(ids=[unrelated])["ids"] == [unrelated]
 
 
 def test_draft_reports_partial_on_catalog_delete_failure(tmp_path: Path) -> None:
-    import chromadb
+    from core.vector_index import SQLiteIndexClient
 
     config, db, index = _setup(tmp_path)
     draft_id = _existing(db)
-    client = chromadb.PersistentClient(path=str(index))
+    client = SQLiteIndexClient(path=str(index))
     collection = client.get_or_create_collection("prompt_manager")
     collection.add(ids=[draft_id], embeddings=[[0.1, 0.2]])
     with sqlite3.connect(db) as conn:
@@ -424,13 +426,12 @@ def test_draft_delete_fails_closed_if_redis_cache_configured(tmp_path: Path) -> 
 def test_draft_delete_reports_uncertain_index_mutation_as_partial(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import chromadb
-
     import cli.draft as draft_cli
+    from core.vector_index import SQLiteIndexClient
 
     _, db, index = _setup(tmp_path)
     draft_id = _existing(db)
-    client = chromadb.PersistentClient(path=str(index))
+    client = SQLiteIndexClient(path=str(index))
     collection = client.get_or_create_collection("prompt_manager")
     collection.add(ids=[draft_id], embeddings=[[0.1, 0.2]])
 
@@ -438,15 +439,7 @@ def test_draft_delete_reports_uncertain_index_mutation_as_partial(
         collection.delete(ids=[draft_id])
         raise RuntimeError("SECRET_BODY")
 
-    class FakeClient:
-        def get_collection(self, *, name: str) -> object:
-            assert name == "prompt_manager"
-            return type("DeletingCollection", (), {"delete": remove_then_raise})()
-
-    def fake_client(**_kwargs: object) -> FakeClient:
-        return FakeClient()
-
-    monkeypatch.setattr(chromadb, "PersistentClient", fake_client)
+    monkeypatch.setattr(draft_cli, "delete_existing_vector", remove_then_raise)
 
     with sqlite3.connect(db) as conn:
         conn.row_factory = sqlite3.Row

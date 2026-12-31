@@ -12,6 +12,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from core.vector_index import SQLiteIndexClient
+
 from ..category_registry import CategoryRegistry
 from ..embedding import EmbeddingProvider, EmbeddingSyncWorker
 from ..exceptions import PromptStorageError
@@ -27,8 +29,7 @@ from .backends import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Sequence
 
-    from chromadb.api import ClientAPI
-
+    from core.vector_index import ClientAPI
     from models.category_model import PromptCategory
 
     from ..repository import PromptRepository
@@ -110,6 +111,10 @@ class BackendBootstrapMixin:
             embedding_function,
             chroma_client=chroma_client,
         )
+        if isinstance(client, SQLiteIndexClient) and client.needs_seed(self._collection_name):
+            self._repository.seed_vector_index(
+                lambda prompts: client.seed_collection(self._collection_name, prompts)
+            )
         self._chroma_client = client
         self._collection = collection
 

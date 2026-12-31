@@ -5,6 +5,7 @@ All notable changes to **Prompt Manager** will be documented in this file.
 ## [Unreleased]
 
 ### Security
+- Replace ChromaDB with a local SQLite vector index, removing ChromaDB and orjson. The new index copies existing catalog embeddings without contacting an embedding provider.
 - Update LiteLLM to 1.101.3 for GHSA-7hp6-4w63-5g45.
 - Update LiteLLM to 1.101.0 for GHSA-237m-2qxv-ww7c.
 

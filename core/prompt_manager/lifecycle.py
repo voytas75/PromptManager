@@ -14,8 +14,7 @@ from inspect import Signature, signature
 from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from chromadb.errors import ChromaError
-
+from core.vector_index import VectorIndexError as ChromaError
 from models.prompt_model import Prompt
 
 from ..embedding import EmbeddingGenerationError

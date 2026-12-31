@@ -21,9 +21,7 @@ import logging
 import sqlite3 as _sqlite3
 from typing import TYPE_CHECKING, Any
 
-import chromadb as _chromadb
-from chromadb.errors import ChromaError
-
+from core.vector_index import VectorIndexError as ChromaError
 from models.prompt_model import UserProfile
 
 from ..exceptions import (
@@ -76,7 +74,6 @@ from .analytics import (
     EmbeddingDimensionMismatch as _EmbeddingDimensionMismatch,
     MissingEmbedding as _MissingEmbedding,
 )
-from .backends import RedisClientProtocol, mute_posthog_capture
 from .bootstrap import BackendBootstrapMixin
 from .categories import CategorySupport
 from .chains import PromptChainMixin, PromptChainRunResult, PromptChainStepRun
@@ -106,15 +103,13 @@ from .versioning import (
 from .workflows import LiteLLMWorkflowMixin
 
 sqlite3 = _sqlite3
-chromadb = _chromadb
 codexExecutor = CodexExecutor
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
-    from chromadb.api import ClientAPI
-
+    from core.vector_index import ClientAPI
     from models.category_model import PromptCategory
     from models.prompt_model import UserProfile
 
@@ -122,6 +117,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..history_tracker import HistoryTracker
     from ..intent_classifier import IntentClassifier
     from ..notifications import NotificationCenter
+    from .backends import RedisClientProtocol
 else:  # pragma: no cover - typing fallback
     ClientAPI = Any  # type: ignore[assignment]
 
@@ -131,8 +127,6 @@ except ImportError:  # pragma: no cover - redis optional during development
     _RedisErrorType = Exception
 
 RedisError = _RedisErrorType
-
-mute_posthog_capture()
 
 
 logger = logging.getLogger(__name__)
@@ -194,7 +188,6 @@ __all__ = [
     "ScenarioGenerationError",
     "RepositoryNotFoundError",
     "ChromaError",
-    "chromadb",
 ]
 
 
@@ -364,7 +357,6 @@ __all__ = [
     "PromptEngineeringError",
     "PromptRefinement",
     "ChromaError",
-    "chromadb",
     "PromptChainRunResult",
     "PromptChainStepRun",
     "PromptChainError",
